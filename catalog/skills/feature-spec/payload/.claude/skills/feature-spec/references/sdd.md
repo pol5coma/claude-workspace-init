@@ -6,6 +6,15 @@ For a new run choose the feature slug and invoke `spado sdd start SLUG [--featur
 the default. Use `--mode supervised` only on explicit delegation. Never change an active run's mode.
 Starting needs a clean Git worktree with an initial commit; do not commit unrelated work to bypass it.
 
+Read applicable product design references linked in AGENTS.md and, when present,
+`docs/architecture.md` and `docs/design-system.md`. Include their paths and approved revisions in
+FEATURE.md and the reviewer brief. Translate relevant technical constraints and visual/interaction
+rules into acceptance criteria and required checks. Draft proposals remain unresolved decisions;
+missing design documents alone do not block a feature. Do not silently override approved designs.
+Use `spado sdd context` to locate registered repositories. For multi-repo work inspect both codebases
+and their project instructions, document the shared API contract and acceptance criteria across
+layers, and give reviewers both source roots. Keep shared feature documents at the coordinator.
+
 Interview the Human one question per turn until requirements are clear. Capture assumptions under
 `## Assumptions` in the existing README, using a feature-specific subsection. Do not invent requirements.
 Begin spec, then assign a fresh worker without conversation history to write

@@ -137,6 +137,20 @@ def test_install_inventory_idempotency_and_live_state(tmp_path):
     assert not (tmp_path / ".spado/local/compose.yaml").exists()
     assert (tmp_path / ".codex/hooks.json").exists()
     assert (tmp_path / ".claude/skills/feature-tdd-build/SKILL.md").exists()
+    for name in ("product-technical-design", "product-visual-design"):
+        for directory in (".claude/skills", ".agents/skills"):
+            path = f"{directory}/{name}/SKILL.md"
+            assert (tmp_path / path).is_file()
+            assert {"path": path, "action": "created"} in result["inventory"]
+        assert "disable-model-invocation: true" in (
+            tmp_path / f".claude/skills/{name}/SKILL.md"
+        ).read_text()
+        assert "allow_implicit_invocation: false" in (
+            tmp_path / f".agents/skills/{name}/agents/openai.yaml"
+        ).read_text()
+    # Installation makes optional skills available without executing product design.
+    assert not (tmp_path / "docs/architecture.md").exists()
+    assert not (tmp_path / "docs/design-system.md").exists()
     with transaction(tmp_path) as state:
         state.events.append({"kind": "keep-me"})
     before = (tmp_path / ".workflow/state.json").read_bytes()

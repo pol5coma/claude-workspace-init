@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "product-visual-design",
+  "type": "skill",
+  "name": "Product Visual Design",
+  "description": "Define product visual direction and a reusable design system from existing UI, styles or an interview; optional SDD preparation.",
+  "categories": ["workflow"],
+  "tags": ["sdd", "design"],
+  "hosts": ["claude", "codex"],
+  "dependencies": [],
+  "conflicts": []
+}

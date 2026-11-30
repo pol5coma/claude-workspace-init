@@ -27,7 +27,7 @@ def safe(root: Path, relative: str) -> Path:
     return FileSystem(root).path(relative)
 
 
-def files(root: Path) -> dict[str, str]:
+def repository_files(root: Path) -> dict[str, str]:
     names = git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
     result = {}
     for name in sorted(set(names.split("\0")) - {""}):
@@ -36,6 +36,16 @@ def files(root: Path) -> dict[str, str]:
         path = safe(root, name)
         if path.is_file():
             result[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return result
+
+
+def files(root: Path) -> dict[str, str]:
+    from spado.sdd.workspace import unique_repositories
+
+    result = {}
+    for name, path in unique_repositories(root).items():
+        prefix = "" if path == root.resolve() else f"@{name}/"
+        result.update({prefix + k: v for k, v in repository_files(path).items()})
     return result
 
 

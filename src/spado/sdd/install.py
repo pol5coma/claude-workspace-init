@@ -13,6 +13,8 @@ from spado.runtime.install import install, sha
 from spado.sdd.models import Settings, State
 
 SKILLS = (
+    "product-technical-design",
+    "product-visual-design",
     "product-roadmap",
     "feature-spec",
     "feature-roadmap",
@@ -126,7 +128,7 @@ def setup(root: Path, catalog: Path, hosts: list[str] | None, dry_run=False):
     desired[".workflow/state.json"] = (
         state.read_bytes() if state.exists() else dump(State().model_dump()).encode()
     )
-    desired[".workflow/.gitignore"] = b"state.json\n*.lock\nresults/\n"
+    desired[".workflow/.gitignore"] = b"state.json\n*.lock\nresults/\nrepositories.json\n"
     desired[".workflow/PROTOCOL.md"] = files("spado.sdd").joinpath("PROTOCOL.md").read_bytes()
     block = (
         "<!-- spado:sdd:start -->\n## SDD workflow\n"
@@ -168,6 +170,9 @@ def setup(root: Path, catalog: Path, hosts: list[str] | None, dry_run=False):
             "Review/trust project hooks in each host; restart/reload host resources if required. "
             "No hook-trust or permission bypass is installed."
         ],
-        next="Commit installation files. Invoke product-roadmap or feature-spec explicitly.",
+        next=(
+            "Commit installation files. Optionally invoke product-technical-design and "
+            "product-visual-design, then product-roadmap or feature-spec explicitly."
+        ),
     )
     return result

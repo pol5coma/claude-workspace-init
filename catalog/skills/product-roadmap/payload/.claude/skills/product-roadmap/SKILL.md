@@ -5,6 +5,13 @@ description: Prepare and prioritize a product backlog from local documents or an
 
 # Product roadmap
 
+Read applicable product design references from AGENTS.md and, when present, `docs/architecture.md`
+and `docs/design-system.md`. They may be prepared with the optional product-technical-design and
+product-visual-design skills before planning. Use approved decisions to inform scope, dependencies
+and effort; surface conflicts and unresolved decisions. Include documents used as constraints in
+the proposal's `sources`, alongside requirements. Do not invoke design skills automatically or
+require them when the available context is sufficient.
+
 Accept explicit source files or folders with any names. Without paths, discover candidates while
 excluding dependencies, build output and vendor code; ask which sources are authoritative.
 Without documentation interview the Human one question per turn, then record agreed requirements

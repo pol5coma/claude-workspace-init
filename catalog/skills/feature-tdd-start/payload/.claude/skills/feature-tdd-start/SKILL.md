@@ -7,9 +7,18 @@ description: Establish a green baseline, write all SDD feature tests and present
 
 Require approved spec and roadmap. First prepare `docs/features/SLUG/CHECKS.json` using the protocol
 schema; this preparation may occur while Red is pending. Declare baseline commands, protected test
-and fixture globs, runner configuration, and unit/integration/acceptance/E2E checks for EVERY milestone.
-Map all acceptance criteria to acceptance AND E2E checks. All new checks need JUnit reports and exact
+and fixture globs and runner configuration. In single-repo mode require unit/integration/acceptance/E2E
+for every milestone. In multi-repo mode require unit/integration/acceptance for backend/frontend
+milestones and acceptance/E2E for final integration milestones covering every feature criterion.
+All new checks need JUnit reports and exact
 expected failing test IDs. Store JUnit reports under `.workflow/results/`.
+For registered repositories, set each check's `repository`, relative `cwd`, and
+`repository_protected` globs for backend and frontend; include a baseline for each. Write tests in
+their assigned repositories and keep CHECKS.json in the coordinator. Use argv placeholders
+`{backend}`, `{frontend}`, `{coordinator}`, `{results}` for local paths, including absolute JUnit
+destinations under `{results}`. The E2E command must own both services' start/readiness/cleanup
+through the project's test harness; test against real integration rather than mocks at final E2E.
+Missing services or runners are blockers. Prepare that harness in Red and freeze it with the tests.
 Run `spado sdd check --baseline` before writing tests. Stop on failure; do not repair unrelated baseline
 failures or claim an empty command is a test suite. Then `spado sdd begin red` and delegate a fresh
 worker to write all feature tests from the approved contract, including compatibility regressions.

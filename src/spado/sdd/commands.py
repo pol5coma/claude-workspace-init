@@ -11,12 +11,30 @@ from spado.runtime.config import dump
 from spado.sdd import engine
 from spado.sdd.models import Feature, Report
 from spado.sdd.store import read, snapshot
+from spado.sdd.workspace import register, repositories
 
 app = typer.Typer(help="Human-directed SDD; manual phases or supervised execution of one feature.")
 
 
 def emit(value):
     typer.echo(dump(value))
+
+
+@app.command("repositories")
+@guarded
+def configure_repositories(
+    root: Path = Path("."),
+    backend: Annotated[Path | None, typer.Option()] = None,
+    frontend: Annotated[Path | None, typer.Option()] = None,
+):
+    """Show local bindings or register both existing Git repository roots."""
+    root = root.resolve()
+    if backend is None and frontend is None:
+        emit({name: str(path) for name, path in repositories(root).items()})
+    elif backend is None or frontend is None:
+        raise ValueError("Supply both --backend and --frontend")
+    else:
+        emit(register(root, backend, frontend))
 
 
 @app.command("start")
@@ -39,6 +57,7 @@ def context(root: Path = Path(".")):
     emit(
         {
             "state": state.model_dump(),
+            "repositories": {name: str(path) for name, path in repositories(root).items()},
             "snapshot": snapshot(root),
             "protocol": (root / ".workflow/PROTOCOL.md").read_text(),
             "report_schema": Report.model_json_schema(),

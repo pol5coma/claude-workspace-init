@@ -19,6 +19,7 @@ class Check(Model):
     kind: Literal["baseline", "unit", "integration", "acceptance", "e2e"]
     argv: list[str] = Field(min_length=1)
     cwd: str = "."
+    repository: str = "coordinator"
     milestones: list[int] = Field(default_factory=list)
     criteria: list[str] = Field(default_factory=list)
     timeout: int = Field(default=300, ge=1, le=3600)
@@ -29,6 +30,7 @@ class Check(Model):
 
 class Checks(Model):
     protected: list[str] = Field(min_length=1)
+    repository_protected: dict[str, list[str]] = Field(default_factory=dict)
     checks: list[Check] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -42,6 +44,8 @@ class Milestone(Model):
     id: int = Field(ge=1)
     title: str = Field(min_length=1)
     criteria: list[str] = Field(min_length=1)
+    repository: str = "coordinator"
+    stage: Literal["fullstack", "backend", "frontend", "e2e"] = "fullstack"
 
 
 class Feature(Model):
@@ -78,6 +82,10 @@ class Run(Model):
     feature_id: str | None = None
     mode: Mode = "manual"
     base: str
+    repositories: dict[str, str] = Field(default_factory=dict)
+    bases: dict[str, str] = Field(default_factory=dict)
+    heads: dict[str, str] = Field(default_factory=dict)
+    repository_commits: dict[str, dict[str, str]] = Field(default_factory=dict)
     phase: Phase = "spec"
     milestone: int = 1
     status: str = "pending"

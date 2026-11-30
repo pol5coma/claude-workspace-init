@@ -28,7 +28,7 @@ SPADO uses one package and one project installer, `spado init`. Select a whole S
 | Your goal | Use | Result |
 |---|---|---|
 | Work through Full SPDLC | `spado init`, `spado db up`, then the host's `spdlc` entry skill | Installs the organization and runtime configuration, starts PostgreSQL and lets the host coordinate agents. |
-| Develop features with SDD | `spado init --sdd --host claude` or `--host codex` (repeat for both) | Installs the six explicit skills, state, agents and hooks locally. No PostgreSQL, Docker or embeddings required. |
+| Develop features with SDD | `spado init --sdd --host claude` or `--host codex` (repeat for both) | Installs eight explicit skills (including two optional product design steps), state, agents and hooks locally. No PostgreSQL, Docker or embeddings required. |
 | Pick skills, agents and MCP by category | `spado init --no-workflow` in a terminal | Interactive picker: choose hosts, browse categories, tick capabilities, confirm. No workflow state or PostgreSQL. |
 | Install selected capabilities for Claude/Codex | `spado init --no-workflow --host HOST --capability TYPE:ID` or `--category CATEGORY` | Installs compatible skills, agents, scripts, hooks or MCP without workflow state or PostgreSQL. |
 | Add capabilities to Full SPDLC | Repeat `--capability TYPE:ID` during workflow setup | Installs optional resources alongside the organization. |
@@ -836,6 +836,44 @@ the installation files before starting a feature: `spado sdd start` requires a c
 and an initial commit. Repeating `init --sdd` preserves the execution state. The exact installed
 file list is in the `inventory` output; no global skills are installed.
 
+Before planning features, you can optionally define durable product design references:
+
+| Skill | Inputs | Default output |
+| --- | --- | --- |
+| `/product-technical-design` | Existing architecture/ADRs, code, manifests, API/data/deployment configuration, or an interview | `docs/architecture.md`: stack, architecture, technical constraints, trade-offs and open decisions |
+| `/product-visual-design` | Existing UI, CSS/SCSS, tokens, themes, components, native styles, screenshots/brand references, or an interview | `docs/design-system.md`: visual direction, tokens, components, interaction states and verification plan |
+
+Both accept explicit source files/folders or discover relevant sources in the current project.
+Without existing material they interview you one question at a time. They distinguish observed
+implementation from proposed choices, show the document for your approval, and link the authoritative
+reference in `AGENTS.md`. Existing equivalent documents are reused rather than duplicated. Visual
+observations are distinguished from code-only inferences when no rendered preview is available.
+The skills are installed by `init --sdd` but their execution is optional; they also work as standalone
+catalog skills. They prepare documentation without installing a stack or implementing a UI.
+
+For visual inspiration, place images (and optional explanatory notes) in
+`docs/design/reference-img/`, relative to the product repository. `/product-visual-design` discovers
+that folder by convention; other locations can be supplied explicitly. It opens the relevant images
+when the host supports it and records their paths, intended use and approved adoption rules in the
+design document. UI implementation and review workers consult the linked originals. Images used as
+inspiration do not automatically become pixel-exact test baselines. Missing image-viewing or preview
+capabilities are reported as verification limitations.
+
+```text
+/product-technical-design                  → optional technical reference; review and approve
+/product-visual-design src/ui/ docs/brand/ → optional visual reference; review and approve
+/product-roadmap                           → product priorities; review and approve
+```
+
+Use `$product-technical-design` / `$product-visual-design` in Codex. Either design step may be skipped
+or run independently before feature work, including after product planning if constraints are refined.
+Commit approved preparation documents before starting a feature. Product planning registers design
+documents it uses as constraints in its sources, so later changes require roadmap resubmission and
+approval. These are documentation approvals, not additional SDD state phases or `sdd approve` calls.
+Manual workers and supervised workers read applicable references; spec/roadmap carry their paths and
+approved revisions forward. The supervised runner does not execute the design interviews. Register
+backend/frontend paths below to coordinate repositories in independent locations.
+
 The product may already have a `backlog.md`, `requirements.md`, a folder of requirements or other
 source files. Invoke `/product-roadmap` in Claude Code (or `$product-roadmap` in Codex), identify the
 authoritative sources, and review its proposed order. With no documents, the skill interviews you
@@ -875,7 +913,8 @@ spado sdd run --roadmap --host claude
 
 The controller launches a new host CLI process for each author and reviewer, uses independent
 reviews for spec, roadmap, assertions, code and security, and works through technical milestones.
-After each build it runs unit, integration, acceptance and E2E checks for completed milestones.
+After each build it runs the checks for completed milestones: all four kinds for single-repo work;
+unit/integration/acceptance for multi-repo layers, then acceptance/E2E for integration milestones.
 The final milestone and Close run the full configured suite. Failed checks feed a bounded retry;
 failed or missing E2E evidence blocks acceptance. The controller records intermediate decisions as
 delegated and **stops before final feature acceptance**. Review the result and explicitly approve
@@ -900,11 +939,61 @@ the product roadmap; an active feature then returns to spec. The `## Assumptions
 source is treated as feature working notes and excluded from its requirement hash.
 
 The full command contract, report schema and test configuration format are in the installed
-`.workflow/PROTOCOL.md`. A milestone must map every acceptance criterion to executable acceptance
-and E2E checks; missing environments and empty/missing reports are failures. Hooks guard tool calls
+`.workflow/PROTOCOL.md`. Every criterion needs executable acceptance coverage and final E2E coverage;
+missing environments and empty/missing reports are failures. Hooks guard tool calls
 but are not a filesystem security boundary. Runtime checks, snapshots, Git evidence and independent
 reviews are required before recording progress. Tests and reviewers can still miss defects, so final
 acceptance remains a Human decision.
+
+### Backend and frontend in different repositories
+
+No directory layout is imposed. Choose a coordinator: the backend, frontend, or a separate Git
+repository with an initial commit. Install SDD there and keep host sessions and transition commands
+there. `/product-technical-design` can collect and register the paths, or run:
+
+```bash
+spado sdd repositories --backend /projects/api --frontend /other/location/web
+spado sdd repositories                 # show current bindings
+spado sdd context                      # resolved roots, run and report schema
+```
+
+`--root /path/to/coordinator` works on these and other SDD commands. Both path options are required
+when configuring; relative arguments resolve from the invoking shell's directory. Each participant
+must be an existing Git root with an initial commit. Registration writes only local
+`.workflow/repositories.json` plus state bookkeeping; it does not move files or initialize another
+workflow in the participants. All repositories must be clean before `start`. Active runs pin their
+bindings; changes to paths or repository HEADs during work block progress. Independent worktrees
+are supported; nested roots are rejected. Do not use the same worktrees in simultaneous coordinators.
+
+The shared FEATURE.md, ROADMAP.md and CHECKS.json stay at the coordinator. Plans use stable IDs
+instead of machine paths. `/feature-roadmap` must order backend milestones, then frontend milestones,
+then E2E milestones. For example:
+
+| Command | Milestone | Checks required |
+| --- | --- | --- |
+| `/feature-tdd-start` | Prepare all tests/harnesses in their repositories; baseline and Red | Both baselines green; new checks fail for expected assertions |
+| `/feature-tdd-build 1` | `repository: backend`, `stage: backend` | Backend unit, integration, acceptance |
+| `/feature-tdd-build 2` | `repository: frontend`, `stage: frontend` | Previous checks plus frontend unit, integration, acceptance |
+| `/feature-tdd-build 3` | `repository: frontend`, `stage: e2e` | Previous checks plus real cross-service acceptance/E2E |
+| `/feature-close` | Review all repositories | Complete suite and code/security reviews |
+
+Several milestones per layer are allowed. E2E milestones collectively cover all feature criteria.
+Checks declare a `repository` and relative `cwd`; CHECKS.json declares `repository_protected` globs
+for backend/frontend alongside coordinator `protected` globs. Both repositories require baseline
+commands. argv placeholders `{backend}`, `{frontend}`, `{coordinator}`, `{results}` resolve to local
+absolute paths without shell interpolation. JUnit evidence always lives in coordinator
+`.workflow/results/`. Configure an integration harness during Red that starts both services, waits
+for readiness, runs E2E and cleans up its own processes on failure. SPADO executes that harness;
+it cannot infer a product's service lifecycle.
+
+The supervised runner remains hosted in the coordinator and supplies external roots with `--add-dir`.
+Manual host sessions need equivalent access to those roots, subject to host permissions. Workers
+use the assigned repository for implementation commands and consult that repository's instructions.
+First-build approval commits approved documents/tests in all affected repositories; later approvals
+commit each affected repository separately. State exposes `bases`, `heads` and `repository_commits`.
+A verification-only E2E step need not create an empty commit. After interruption, use `spado sdd
+recover`, inspect the result, then repeat approval: completed commits are preserved, not duplicated.
+Cross-repository commits are not atomic. No push, merge or deployment is included.
 
 ## Host invocation reference
 

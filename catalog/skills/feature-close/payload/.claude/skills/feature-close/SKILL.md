@@ -5,13 +5,17 @@ description: Close one SDD feature with full acceptance/E2E evidence, independen
 
 # Feature close
 
-Require every milestone approved and committed. Begin close. Delegate a fresh writer to remove
+Require every milestone approved and its source changes committed (verification-only multi-repo
+E2E milestones may have no source changes). Begin close. Delegate a fresh writer to remove
 identified dead code, debug logs and temporary artifacts; preserve approved specs and tests. Update
 FEATURE-MAP.md with verified existing paths and relevant AGENTS.md guidance without overwriting
 unrelated instructions. Run `spado sdd check` for the complete suite including acceptance and E2E.
 The main thread commissions TWO separate fresh read-only workers: code-reviewer (`code`) and
 security-reviewer (`security`). Review the complete change from the feature's recorded base commit,
 including committed, staged and unstaged changes; a plain working-tree git diff is insufficient.
+In multi-repo mode review EVERY registered repository against its recorded `bases` entry, including
+untracked files, and verify the real backend/frontend integration. Use stable repository IDs with
+file paths in FEATURE-MAP.md. Inspect applicable visual references and report unverified UI behavior.
 Report evidence-backed findings. Corrections invalidate affected reviews and tests; rerun them on
 the final files. Submit the report and show requirements, check results, reviews and remaining limits.
 Final acceptance always belongs to the Human, including supervised mode. After explicit approval,

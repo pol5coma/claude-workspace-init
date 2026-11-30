@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "product-technical-design",
+  "type": "skill",
+  "name": "Product Technical Design",
+  "description": "Define product stack, architecture and technical constraints from existing implementation or an interview; optional SDD preparation.",
+  "categories": ["workflow"],
+  "tags": ["sdd", "architecture"],
+  "hosts": ["claude", "codex"],
+  "dependencies": [],
+  "conflicts": []
+}

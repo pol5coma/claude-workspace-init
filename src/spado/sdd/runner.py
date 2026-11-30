@@ -13,7 +13,8 @@ from uuid import uuid4
 from spado.runtime.config import dump
 from spado.sdd import engine
 from spado.sdd.models import Report, Review, Settings
-from spado.sdd.store import event, git, lock, read, safe, snapshot, transaction
+from spado.sdd.store import event, lock, read, safe, snapshot, transaction
+from spado.sdd.workspace import diff, repositories
 
 SKILLS = {
     "spec": "feature-spec",
@@ -24,7 +25,8 @@ SKILLS = {
 }
 
 
-def worker_command(host, root, prompt, schema, output, readonly):
+def worker_command(host, root, prompt, schema, output, readonly, directories=()):
+    extra = [part for directory in directories for part in ("--add-dir", str(directory))]
     if host == "codex":
         return [
             "codex",
@@ -33,6 +35,7 @@ def worker_command(host, root, prompt, schema, output, readonly):
             str(root),
             "--sandbox",
             "read-only" if readonly else "workspace-write",
+            *extra,
             "--output-schema",
             str(schema),
             "--output-last-message",
@@ -55,7 +58,7 @@ def worker_command(host, root, prompt, schema, output, readonly):
         ]
         if not readonly:
             command += ["--agent", "sdd-worker"]
-        return command
+        return command + extra
     raise ValueError("Host must be claude or codex")
 
 
@@ -84,22 +87,39 @@ def launch(root, host, role, instruction, settings, deadline, readonly=False):
     before = snapshot(root)
     diff_path = base / f"{worker_id}.diff"
     if readonly:
-        diff_path.write_text(
-            git(root, "diff", "--no-ext-diff", run.base, "--")
-            + "\nUntracked paths (read separately):\n"
-            + git(root, "ls-files", "--others", "--exclude-standard")
+        diff_path.write_text(diff(root, run))
+    roots = repositories(root)
+    assignment = ""
+    if run.repositories:
+        assignment = (
+            f"\nCoordinator root: {root}. Repository bindings: "
+            f"{dump({name: str(path) for name, path in roots.items()})}. "
+            "Read AGENTS.md in each affected repository. Shared specs/checks and reports remain "
+            "in the coordinator. Use absolute paths or change command cwd to the assigned repository. "
+            "Do not start another SDD run in a participant repository. "
         )
+        if run.phase == "build":
+            milestone = run.milestones[run.milestone - 1]
+            assignment += f"Current milestone: {dump(milestone.model_dump())}. "
+            assignment += (
+                "Only implement that layer; E2E milestones may fix cross-repository integration. "
+            )
     prompt = (
         f"SDD assignment {worker_id}, role {role}. Read .workflow/PROTOCOL.md, AGENTS.md if present, "
         f"and {skill_root}/{SKILLS[run.phase]}/SKILL.md. You are a worker, not the coordinator. "
+        "Read applicable product design references linked in AGENTS.md or the feature artifacts, "
+        "and docs/architecture.md and docs/design-system.md when present. Distinguish approved "
+        "decisions from drafts; report conflicts rather than silently replacing designs. "
         "Do not run spado sdd transitions, approve, commit, push, or delegate. "
         "Return only the schema-conforming report. Do not edit state, checks to evade failures, or host configuration. "
         f"Feature context: {dump(run.model_dump())}\nCurrent snapshot: {before}\n"
-        f"Relevant verified lessons: {dump(run.lessons[-5:])}\n{instruction}"
+        f"Relevant verified lessons: {dump(run.lessons[-5:])}\n{instruction}{assignment}"
     )
     if readonly:
         prompt += f"\nThe controller prepared the complete Git diff at {diff_path.relative_to(root)}. Read it."
-    command = worker_command(host, root, prompt, schema_path, output, readonly)
+    # Keep the host rooted at the coordinator so its skills, agents and guards remain active.
+    directories = sorted(set(roots.values()) - {root.resolve()})
+    command = worker_command(host, root, prompt, schema_path, output, readonly, directories)
     log = base / f"{worker_id}.log"
     with log.open("w") as stream:
         process = subprocess.Popen(

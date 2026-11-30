@@ -8,8 +8,18 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from uuid import uuid4
 
-from spado.sdd.models import KINDS, PHASES, Checks, Feature, Report, Run
+from spado.sdd.models import PHASES, Checks, Feature, Report, Run
 from spado.sdd.store import digest, event, files, git, read, safe, snapshot, transaction, write
+from spado.sdd.workspace import (
+    bindings,
+    file_key,
+    repositories,
+    repository,
+    required_kinds,
+    unique_repositories,
+    validate,
+    validate_milestones,
+)
 
 
 def active(state):
@@ -29,18 +39,60 @@ def checks(root, run):
 def protected(root, run):
     cfg = checks(root, run)
     result = {"@checks": digest(cfg.model_dump())}
-    for pattern in cfg.protected:
+    for name, pattern in protected_patterns(cfg):
         if pattern.startswith("/") or ".." in Path(pattern).parts:
             raise ValueError("Protected patterns must stay inside the repository")
-        for path in root.glob(pattern):
+        target = repository(root, name)
+        glob = pattern + "/*" if pattern.endswith("**") else pattern
+        for path in target.glob(glob):
             if path.is_file():
-                name = path.relative_to(root).as_posix()
-                safe(root, name)
-                result[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+                relative = path.relative_to(target).as_posix()
+                safe(target, relative)
+                result[file_key(root, name, relative)] = hashlib.sha256(
+                    path.read_bytes()
+                ).hexdigest()
     return result
 
 
+def protected_patterns(cfg):
+    return [("coordinator", p) for p in cfg.protected] + [
+        (name, p) for name, patterns in cfg.repository_protected.items() for p in patterns
+    ]
+
+
+def is_protected(root, cfg, key):
+    return any(
+        fnmatch.fnmatch(key, file_key(root, name, pattern))
+        or Path(key).match(file_key(root, name, pattern))
+        for name, pattern in protected_patterns(cfg)
+    )
+
+
+def build_scope(root, run, changed):
+    if not run.repositories or run.phase != "build":
+        return
+    milestone = run.milestones[run.milestone - 1]
+    if milestone.stage == "e2e":
+        return
+    target = repository(root, milestone.repository)
+    for key in changed:
+        if not key.startswith("@") and key.endswith(".md"):
+            continue  # Coordinator documentation accompanies implementation.
+        if target == root.resolve():
+            allowed = not key.startswith("@")
+        else:
+            allowed = key.startswith(f"@{milestone.repository}/")
+        if not allowed:
+            raise ValueError(f"Milestone may only implement {milestone.repository}: {key}")
+
+
 def integrity(root, run):
+    if run.repositories:
+        for name, path in unique_repositories(root).items():
+            if git(path, "rev-parse", "HEAD") != run.heads.get(name):
+                raise ValueError(
+                    f"Repository HEAD changed outside the coordinator: {name}; inspect or recover"
+                )
     if run.frozen and protected(root, run) != run.frozen:
         raise ValueError("Protected tests/configuration changed; reopen red explicitly")
 
@@ -73,8 +125,13 @@ def start(root: Path, slug: str, mode="manual", feature_id=None):
     with transaction(root) as state:
         if state.active and state.active.status != "complete":
             raise ValueError("A feature is already active")
-        if git(root, "status", "--porcelain"):
-            raise ValueError("Commit or move pending changes before starting a feature")
+        validate(root, bindings(root))
+        roots = unique_repositories(root)
+        for name, path in roots.items():
+            if git(path, "status", "--porcelain"):
+                raise ValueError(
+                    f"Commit or move pending changes before starting a feature: {name}"
+                )
         sources = []
         if feature_id:
             product_valid(root, state)
@@ -95,6 +152,9 @@ def start(root: Path, slug: str, mode="manual", feature_id=None):
             feature_id=feature_id,
             mode=mode,
             base=git(root, "rev-parse", "HEAD"),
+            repositories=bindings(root),
+            bases={name: git(path, "rev-parse", "HEAD") for name, path in roots.items()},
+            heads={name: git(path, "rev-parse", "HEAD") for name, path in roots.items()},
             lessons=[
                 lesson for lesson in state.lessons if set(lesson.get("sources", [])) & set(sources)
             ][-5:],
@@ -131,6 +191,11 @@ def validate_check_config(run, cfg):
     known = set(run.criteria)
     if not any(c.kind == "baseline" for c in cfg.checks):
         raise ValueError("A baseline check is required")
+    if run.repositories:
+        if not all(cfg.repository_protected.get(name) for name in run.repositories):
+            raise ValueError("Declare protected tests/configuration in backend and frontend")
+        if set(run.repositories) - {c.repository for c in cfg.checks if c.kind == "baseline"}:
+            raise ValueError("Backend and frontend each require a baseline check")
     for c in cfg.checks:
         if c.kind == "baseline":
             continue
@@ -142,11 +207,16 @@ def validate_check_config(run, cfg):
             raise ValueError(f"Check {c.id}: JUnit and exact Red failures/reasons are required")
     for m in run.milestones:
         selected = [c for c in cfg.checks if m.id in c.milestones]
-        if KINDS - {c.kind for c in selected}:
-            raise ValueError(
-                f"Milestone {m.id} requires unit, integration, acceptance and e2e checks"
-            )
-        for kind in ("acceptance", "e2e"):
+        kinds = required_kinds(run, m)
+        if kinds - {c.kind for c in selected}:
+            raise ValueError(f"Milestone {m.id} requires {', '.join(sorted(kinds))} checks")
+        if (
+            run.repositories
+            and m.stage in {"backend", "frontend"}
+            and any(c.repository != m.repository for c in selected)
+        ):
+            raise ValueError("Layer checks must execute in the milestone repository")
+        for kind in kinds & {"acceptance", "e2e"}:
             covered = {a for c in selected if c.kind == kind for a in c.criteria}
             if set(m.criteria) - covered:
                 raise ValueError(
@@ -165,11 +235,18 @@ def execute_check(root, run, check, red=False):
         report.parent.mkdir(parents=True, exist_ok=True)
         if report.exists():
             report.unlink()
-    target = root if check.cwd == "." else safe(root, check.cwd)
+    repo = repository(root, check.repository)
+    target = repo if check.cwd == "." else safe(repo, check.cwd)
+    roots = repositories(root)
+    substitutions = {"{coordinator}": str(root), "{results}": str(result_dir)}
+    substitutions.update({"{" + name + "}": str(path) for name, path in roots.items()})
+    argv = list(check.argv)
+    for placeholder, value in substitutions.items():
+        argv = [arg.replace(placeholder, value) for arg in argv]
     record = {"id": check.id, "kind": check.kind, "argv": check.argv, "passed": False}
     try:
         process = subprocess.run(
-            check.argv, cwd=target, capture_output=True, text=True, timeout=check.timeout
+            argv, cwd=target, capture_output=True, text=True, timeout=check.timeout
         )
         record["exit_code"] = process.returncode
         record["passed"] = process.returncode == 0
@@ -238,6 +315,11 @@ def check(root, baseline=False):
         integrity(root, run)
         cfg = checks(root, run)
         validate_check_config(run, cfg)
+        for c in cfg.checks:
+            repository(root, c.repository)
+        protected(
+            root, run
+        )  # Validate all repository names, patterns and safe paths before execution.
         before = snapshot(root)
         selected = (
             [c for c in cfg.checks if c.kind == "baseline"]
@@ -300,6 +382,7 @@ def submit(root, report: Report):
             for p in set(current_files) | set(run.phase_snapshot)
             if current_files.get(p) != run.phase_snapshot.get(p)
         }
+        build_scope(root, run, changed)
         if run.phase in {"spec", "roadmap"} and any(not p.endswith(".md") for p in changed):
             raise ValueError("Design phases cannot change implementation files")
         if run.phase == "red":
@@ -309,10 +392,7 @@ def submit(root, report: Report):
                 return (
                     p.endswith(".md")
                     or p == f"{folder(run)}/CHECKS.json"
-                    or any(
-                        fnmatch.fnmatch(p, pattern) or Path(p).match(pattern)
-                        for pattern in cfg.protected
-                    )
+                    or is_protected(root, cfg, p)
                 )
 
             if any(not allowed(p) for p in changed):
@@ -343,6 +423,7 @@ def submit(root, report: Report):
                 raise ValueError("Milestones must be numbered consecutively from 1")
             if {c for m in milestones for c in m.criteria} != set(run.criteria):
                 raise ValueError("Milestones must cover exactly the spec criteria")
+            validate_milestones(root, run, milestones)
             run.milestones = milestones
         if run.phase in {"red", "build", "close"}:
             ev = run.evidence.get(f"{run.phase}:{run.milestone}", {})
@@ -361,6 +442,8 @@ def submit(root, report: Report):
 
 
 def commit(root, state, run):
+    if run.repositories:
+        return commit_repositories(root, state, run)
     current = files(root)
     names = [
         n
@@ -399,6 +482,67 @@ def commit(root, state, run):
     git(root, "commit", "-m", message)
     run.commits[key] = git(root, "rev-parse", "HEAD")
     run.pending_commit = None
+
+
+def commit_repositories(root, state, run):
+    """Journal each Git commit; a retry skips completed repositories, never resets them."""
+    key = f"{run.phase}:{run.milestone}"
+    roots = unique_repositories(root)
+    current = files(root)
+    changed = {
+        p
+        for p in set(current) | set(run.phase_snapshot)
+        if current.get(p) != run.phase_snapshot.get(p)
+    }
+    build_scope(root, run, changed)
+    plans = []
+    for name, path in roots.items():
+        completed = run.repository_commits.get(key, {}).get(name)
+        if completed:
+            if git(path, "rev-parse", "HEAD") != completed or git(path, "status", "--porcelain"):
+                raise ValueError(f"Repository changed after partial commit: {name}")
+            continue
+        # All changes are covered by the submitted cross-repository snapshot. Include approved
+        # tests and documents in the first build, even in the repository implemented later.
+        raw = git(
+            path, "ls-files", "--modified", "--deleted", "--others", "--exclude-standard", "-z"
+        )
+        staged = set(git(path, "diff", "--cached", "--name-only", "-z").split("\0")) - {""}
+        names = set(raw.split("\0")) - {""}
+        names |= staged
+        names = {n for n in names if not n.startswith(".workflow/")}
+        if staged - names:
+            raise ValueError(f"Unrelated staged files in {name}; unstage them before approving")
+        if names:
+            plans.append((name, path, sorted(names)))
+    # E2E is a verification milestone and may legitimately produce only ignored reports.
+    if (
+        not plans
+        and not run.repository_commits.get(key)
+        and run.phase != "close"
+        and run.milestones[run.milestone - 1].stage != "e2e"
+    ):
+        raise ValueError("No changes to commit for this milestone")
+    for name, path, names in plans:
+        previous = git(path, "rev-parse", "HEAD")
+        message = (
+            f"feat({run.slug}): {key}\n\nSDD-Run: {run.id}\nSDD-Step: {key}\nSDD-Repository: {name}"
+        )
+        run.pending_commit = {
+            "repository": name,
+            "parent": previous,
+            "key": key,
+            "message": message,
+            "snapshot": snapshot(root),
+            "paths": names,
+        }
+        write(root, state)
+        git(path, "add", "-A", "--", *names)
+        git(path, "commit", "-m", message)
+        run.repository_commits.setdefault(key, {})[name] = git(path, "rev-parse", "HEAD")
+        run.heads[name] = run.repository_commits[key][name]
+        run.pending_commit = None
+        write(root, state)
 
 
 def approve(root, response: str, delegated=False):
@@ -445,7 +589,9 @@ def approve(root, response: str, delegated=False):
                     if f["id"] == run.feature_id:
                         f["status"] = "complete"
                 render_product(root, state)
-            if git(root, "status", "--porcelain"):
+            if any(
+                git(path, "status", "--porcelain") for path in unique_repositories(root).values()
+            ):
                 commit(root, state, run)
             run.status = "complete"
             return
@@ -464,16 +610,21 @@ def recover(root):
         pending = run.pending_commit
         if not pending:
             return {"recovered": False}
-        head = git(root, "rev-parse", "HEAD")
+        target = repository(root, pending.get("repository", "coordinator"))
+        head = git(target, "rev-parse", "HEAD")
         if snapshot(root) != pending["snapshot"]:
             raise ValueError("Files changed after interrupted commit; inspect before recovering")
         if head != pending["parent"]:
             if (
-                git(root, "rev-parse", "HEAD^") != pending["parent"]
-                or git(root, "log", "-1", "--format=%B") != pending["message"]
+                git(target, "rev-parse", "HEAD^") != pending["parent"]
+                or git(target, "log", "-1", "--format=%B") != pending["message"]
             ):
                 raise ValueError("HEAD is not the journaled SDD commit")
-            run.commits[pending["key"]] = head
+            if "repository" in pending:
+                run.repository_commits.setdefault(pending["key"], {})[pending["repository"]] = head
+                run.heads[pending["repository"]] = head
+            else:
+                run.commits[pending["key"]] = head
         run.pending_commit = None
         event(state, "recover", commit=head)
         return {"recovered": True, "committed": head != pending["parent"]}
@@ -491,11 +642,16 @@ def reopen(root, phase, reason):
         raise ValueError("A valid phase and explicit reason are required")
     with transaction(root) as state:
         run = active(state)
+        if run.pending_commit:
+            raise ValueError("Recover the interrupted commit before reopening")
         if PHASES.index(phase) > PHASES.index(run.phase):
             raise ValueError("Cannot skip forward by reopening")
         for key in list(run.approvals):
             if PHASES.index(key.split(":")[0]) >= PHASES.index(phase):
                 del run.approvals[key]
+        for key in list(run.repository_commits):
+            if PHASES.index(key.split(":")[0]) >= PHASES.index(phase):
+                del run.repository_commits[key]
         if PHASES.index(phase) <= PHASES.index("red"):
             run.frozen = {}
         run.phase = phase
@@ -573,6 +729,8 @@ def product_submit(root, features: list[Feature], sources: list[str]):
         if any(f["status"] == "complete" and f["id"] not in ids for f in old.values()):
             raise ValueError("Cannot discard completed features")
         if running:
+            if running.pending_commit:
+                raise ValueError("Recover the interrupted commit before changing product requirements")
             if not running.feature_id or running.feature_id not in ids:
                 raise ValueError("Active feature must remain on the product roadmap")
             current = next(f for f in features if f.id == running.feature_id)
@@ -588,6 +746,7 @@ def product_submit(root, features: list[Feature], sources: list[str]):
             running.submitted_snapshot = None
             running.phase_snapshot = {}
             running.commits.clear()
+            running.repository_commits.clear()
             event(state, "product_reconcile", feature=running.feature_id)
         hashes = {}
         for source in sources:
