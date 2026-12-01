@@ -9,6 +9,7 @@ import typer
 from spado.runtime.commands import guarded
 from spado.runtime.config import dump
 from spado.sdd import engine
+from spado.sdd.incremental import check_states
 from spado.sdd.models import Feature, Report
 from spado.sdd.store import read, snapshot
 from spado.sdd.workspace import register, repositories
@@ -46,7 +47,14 @@ def start(slug: str, root: Path = Path("."), mode: str = "manual", feature: str 
 @app.command("status")
 @guarded
 def status(root: Path = Path(".")):
-    emit(read(root.resolve()).model_dump())
+    root = root.resolve()
+    state = read(root)
+    emit(
+        {
+            **state.model_dump(),
+            "check_states": check_states(root, state.active) if state.active else {},
+        }
+    )
 
 
 @app.command("context")
@@ -61,6 +69,7 @@ def context(root: Path = Path(".")):
             "snapshot": snapshot(root),
             "protocol": (root / ".workflow/PROTOCOL.md").read_text(),
             "report_schema": Report.model_json_schema(),
+            "check_states": check_states(root, state.active) if state.active else {},
         }
     )
 
@@ -133,8 +142,13 @@ def pause(reason: str = typer.Option(...), root: Path = Path(".")):
 
 @app.command("reopen")
 @guarded
-def reopen(phase: str, reason: str = typer.Option(...), root: Path = Path(".")):
-    engine.reopen(root.resolve(), phase, reason)
+def reopen(
+    phase: str,
+    reason: str = typer.Option(...),
+    root: Path = Path("."),
+    milestone: int | None = None,
+):
+    engine.reopen(root.resolve(), phase, reason, milestone)
     status(root)
 
 

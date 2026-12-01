@@ -1,31 +1,41 @@
 ---
 name: feature-tdd-start
-description: Establish a green baseline, write all SDD feature tests and present verified Red evidence for assertion approval.
+description: Plan complete feature test coverage, establish a green baseline, and prepare only milestone 1 tests for assertion review and freezing.
 ---
 
 # Feature TDD start
 
-Require approved spec and roadmap. First prepare `docs/features/SLUG/CHECKS.json` using the protocol
-schema; this preparation may occur while Red is pending. Declare baseline commands, protected test
-and fixture globs and runner configuration. In single-repo mode require unit/integration/acceptance/E2E
-for every milestone. In multi-repo mode require unit/integration/acceptance for backend/frontend
-milestones and acceptance/E2E for final integration milestones covering every feature criterion.
-All new checks need JUnit reports and exact
-expected failing test IDs. Store JUnit reports under `.workflow/results/`.
-For registered repositories, set each check's `repository`, relative `cwd`, and
-`repository_protected` globs for backend and frontend; include a baseline for each. Write tests in
-their assigned repositories and keep CHECKS.json in the coordinator. Use argv placeholders
-`{backend}`, `{frontend}`, `{coordinator}`, `{results}` for local paths, including absolute JUnit
-destinations under `{results}`. The E2E command must own both services' start/readiness/cleanup
-through the project's test harness; test against real integration rather than mocks at final E2E.
-Missing services or runners are blockers. Prepare that harness in Red and freeze it with the tests.
-Run `spado sdd check --baseline` before writing tests. Stop on failure; do not repair unrelated baseline
-failures or claim an empty command is a test suite. Then `spado sdd begin red` and delegate a fresh
-worker to write all feature tests from the approved contract, including compatibility regressions.
-Do not implement production behavior. Run `spado sdd check`; every new check must fail for the specified
-assertion reason, with no collection, infrastructure errors or skipped tests. Explain the failure causes.
-In supervised mode obtain a fresh independent `asserts` review. In manual mode present asserts,
-commands, coverage, fixtures and Red evidence to the Human. Approval freezes tests and configuration.
+Require approved spec and roadmap. Read the run's `tdd_policy` from `spado sdd context`.
+Existing `legacy` runs retain the all-tests-first procedure in the protocol's legacy section.
+The following procedure is for `incremental` runs and milestone 1 only.
+
+Prepare `docs/features/SLUG/CHECKS.json` with `schema_version: 2`: complete criterion-to-milestone
+coverage, stable check IDs, kinds, repositories and one owning milestone per check. Declare baseline
+commands, `protected` / `repository_protected` globs and exact `shared_files` needed for the initial
+harness. All future checks remain `pending_milestone` in the engine's derived state. Leave their
+argv, files, JUnit and failure IDs unspecified; do not guess future modules or internal interfaces.
+Implementation milestones require unit/integration/acceptance; the final integration milestone
+requires acceptance/E2E covering every criterion, in single-repo and multi-repo work alike.
+
+For registered repositories include a baseline for backend and frontend. Keep CHECKS.json at the
+coordinator; use each check's `repository` and relative `cwd`. Use argv placeholders `{backend}`,
+`{frontend}`, `{coordinator}`, `{results}` instead of local absolute paths. JUnit reports always live
+under coordinator `.workflow/results/` and checks must select only their own materialized tests.
+
+Run `spado sdd check --baseline` before writing tests. Stop on failure; do not repair unrelated
+baseline failures or claim an empty command is a test suite. Run `spado sdd begin red --milestone 1`.
+Delegate a fresh worker to complete ONLY milestone 1 executable definitions and declare exact `files`
+before writing its tests, initial harness and applicable compatibility regressions. Tests/fixtures
+must be inside protected globs. Do not implement production behavior, author future tests depending
+on absent modules, or create future contract stubs merely to satisfy collection.
+
+Run `spado sdd check`: baselines remain Green and milestone 1 checks fail for declared assertion
+reasons, with zero collection/import/infrastructure errors or skips. Present assertions, commands,
+coverage, fixtures and actual evidence. Supervised mode requires a separate fresh `asserts` reviewer;
+manual mode requires the Human's explicit approval. Submit and approve via the main conversation.
+Approval freezes milestone 1 files/definitions and the complete coverage plan. Return control with
+milestone 1 ready for feature-tdd-build. Final E2E tests and their real-service harness are authored
+only in the final integration milestone, when the implemented layers exist.
 
 ## SDD execution contract
 

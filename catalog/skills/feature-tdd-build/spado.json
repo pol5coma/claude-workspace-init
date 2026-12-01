@@ -3,7 +3,7 @@
   "id": "feature-tdd-build",
   "type": "skill",
   "name": "Feature Tdd Build",
-  "description": "Implement exactly one SDD technical milestone without modifying approved tests, and verify acceptance and E2E behavior.",
+  "description": "Execute one incremental SDD milestone through reviewed tests, cumulative freezing and Green implementation without modifying approved tests.",
   "categories": [
     "workflow"
   ],

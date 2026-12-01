@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from uuid import uuid4
 
+from spado.sdd import incremental
 from spado.sdd.models import PHASES, Checks, Feature, Report, Run
 from spado.sdd.store import digest, event, files, git, read, safe, snapshot, transaction, write
 from spado.sdd.workspace import (
@@ -38,7 +39,14 @@ def checks(root, run):
 
 def protected(root, run):
     cfg = checks(root, run)
-    result = {"@checks": digest(cfg.model_dump())}
+    if incremental.enabled(run):
+        # Freeze versionable test/config sources, not Git-ignored runtime caches.
+        for name, pattern in protected_patterns(cfg):
+            if pattern.startswith("/") or ".." in Path(pattern).parts:
+                raise ValueError("Protected patterns must stay inside the repository")
+            repository(root, name)
+        return {key: value for key, value in files(root).items() if is_protected(root, cfg, key)}
+    result = {"@checks": digest(incremental.config_dump(cfg))}
     for name, pattern in protected_patterns(cfg):
         if pattern.startswith("/") or ".." in Path(pattern).parts:
             raise ValueError("Protected patterns must stay inside the repository")
@@ -93,7 +101,13 @@ def integrity(root, run):
                 raise ValueError(
                     f"Repository HEAD changed outside the coordinator: {name}; inspect or recover"
                 )
-    if run.frozen and protected(root, run) != run.frozen:
+    if incremental.enabled(run):
+        path = safe(root, f"{folder(run)}/CHECKS.json")
+        if path.exists():
+            incremental.integrity(root, run, checks(root, run), protected(root, run))
+        elif run.frozen_plan:
+            raise ValueError("Frozen CHECKS.json is missing")
+    elif run.frozen and protected(root, run) != run.frozen:
         raise ValueError("Protected tests/configuration changed; reopen red explicitly")
 
 
@@ -112,7 +126,7 @@ def artifact_paths(root, run):
         return [f"{base}/FEATURE.md"]
     if run.phase == "roadmap":
         return [f"{base}/ROADMAP.md"]
-    if run.phase == "red":
+    if run.phase == "red" and not incremental.enabled(run):
         return [f"{base}/CHECKS.json"]
     return []
 
@@ -151,6 +165,7 @@ def start(root: Path, slug: str, mode="manual", feature_id=None):
             slug=slug,
             feature_id=feature_id,
             mode=mode,
+            tdd_policy="incremental",
             base=git(root, "rev-parse", "HEAD"),
             repositories=bindings(root),
             bases={name: git(path, "rev-parse", "HEAD") for name, path in roots.items()},
@@ -172,23 +187,36 @@ def begin(root, phase, milestone=None):
             raise ValueError("Work is already running or awaiting approval")
         approved_inputs(root, run)
         integrity(root, run)
-        if phase == "red" and not run.evidence.get("baseline"):
+        baseline_key = f"baseline:{run.milestone}" if incremental.enabled(run) else "baseline"
+        if (
+            phase == "build"
+            and incremental.enabled(run)
+            and f"red:{run.milestone}" not in run.approvals
+        ):
+            raise ValueError("Approve this milestone's Red before beginning Build")
+        if phase == "red" and not run.evidence.get(baseline_key):
             raise ValueError("Configure CHECKS.json and run sdd check --baseline first")
         if phase == "red":
-            evidence = run.evidence["baseline"]
+            evidence = run.evidence[baseline_key]
             if evidence["snapshot"] != snapshot(root) or not evidence["passed"]:
                 raise ValueError("Baseline is stale or failed; run it again before adding tests")
         if run.status == "pending" or not run.phase_snapshot:
             run.phase_snapshot = files(root)
+            if phase == "red" and incremental.enabled(run):
+                run.milestone_snapshot = dict(run.phase_snapshot)
         run.report = None
         run.submitted_snapshot = None
         run.status = "in_progress"
         event(state, "begin", phase=phase, milestone=run.milestone)
 
 
-def validate_check_config(run, cfg):
+def validate_check_config(run, cfg, baseline=False):
     expected = {m.id for m in run.milestones}
     known = set(run.criteria)
+    if incremental.enabled(run):
+        incremental.validate(run, cfg, baseline)
+    elif cfg.schema_version != 1:
+        raise ValueError("Legacy runs require CHECKS.json schema_version=1")
     if not any(c.kind == "baseline" for c in cfg.checks):
         raise ValueError("A baseline check is required")
     if run.repositories:
@@ -203,7 +231,9 @@ def validate_check_config(run, cfg):
             raise ValueError(f"Check {c.id}: invalid milestone assignment")
         if not c.criteria or set(c.criteria) - known:
             raise ValueError(f"Check {c.id}: invalid acceptance criteria mapping")
-        if not c.junit or not c.red_failures or set(c.red_reasons) != set(c.red_failures):
+        if not incremental.enabled(run) and (
+            not c.junit or not c.red_failures or set(c.red_reasons) != set(c.red_failures)
+        ):
             raise ValueError(f"Check {c.id}: JUnit and exact Red failures/reasons are required")
     for m in run.milestones:
         selected = [c for c in cfg.checks if m.id in c.milestones]
@@ -267,8 +297,16 @@ def execute_check(root, run, check, red=False):
                 if c.find("failure") is not None
             }
             failures = set(failure_nodes)
-            errors = any(c.find("error") is not None for c in cases)
-            skipped = any(c.find("skipped") is not None for c in cases)
+            errors = any(True for _ in tree.iter("error")) or any(
+                int(s.get("errors", "0"))
+                for s in tree.iter()
+                if s.tag in {"testsuite", "testsuites"}
+            )
+            skipped = any(True for _ in tree.iter("skipped")) or any(
+                int(s.get("skipped", "0"))
+                for s in tree.iter()
+                if s.tag in {"testsuite", "testsuites"}
+            )
             record.update(
                 cases=len(cases), failures=sorted(failures), errors=errors, skipped=skipped
             )
@@ -290,11 +328,27 @@ def execute_check(root, run, check, red=False):
                     and not errors
                     and not skipped
                 )
+                record["outcome"] = "expected_red" if record["passed"] else "failed"
+                if (
+                    incremental.enabled(run)
+                    and run.milestones[-1].id == run.milestone
+                    and run.milestones[-1].stage == "e2e"
+                    and check.kind in {"acceptance", "e2e"}
+                    and run.red_first.get(str(run.milestone), {}).get(check.id, "verified_green")
+                    == "verified_green"
+                    and record.get("exit_code") == 0
+                    and cases
+                    and not failures
+                    and not errors
+                    and not skipped
+                ):
+                    record["passed"] = True
+                    record["outcome"] = "verified_green"
             else:
                 record["passed"] = (
                     record["passed"] and bool(cases) and not failures and not errors and not skipped
                 )
-        except (OSError, ET.ParseError):
+        except (OSError, ET.ParseError, ValueError):
             record["passed"] = False
             record["error"] = "Missing or invalid JUnit evidence"
     elif red or check.kind in {"acceptance", "e2e"}:
@@ -314,7 +368,7 @@ def check(root, baseline=False):
         approved_inputs(root, run)
         integrity(root, run)
         cfg = checks(root, run)
-        validate_check_config(run, cfg)
+        validate_check_config(run, cfg, baseline)
         for c in cfg.checks:
             repository(root, c.repository)
         protected(
@@ -332,21 +386,84 @@ def check(root, baseline=False):
                 or any(m <= run.milestone for m in c.milestones)
             ]
         )
+        if incremental.enabled(run):
+            if baseline and run.status == "pending" and run.phase_snapshot:
+                present = files(root)
+                changes = {
+                    p
+                    for p in set(present) | set(run.phase_snapshot)
+                    if present.get(p) != run.phase_snapshot.get(p)
+                }
+                allowed = (
+                    {f"{folder(run)}/CHECKS.json"}
+                    if run.milestone == 1 and not run.frozen_plan
+                    else set()
+                )
+                if changes - allowed:
+                    raise ValueError("Begin Red before authoring tests or implementation")
+            selected = [
+                c
+                for c in cfg.checks
+                if c.kind == "baseline"
+                or (
+                    incremental.owner(c) < run.milestone
+                    if baseline
+                    else incremental.owner(c) <= run.milestone
+                )
+            ]
+            if run.phase == "close" and any(
+                f"build:{m.id}" not in run.approvals for m in run.milestones
+            ):
+                raise ValueError("Close requires Green approval for every planned milestone")
+            for c in selected:
+                if c.kind != "baseline":
+                    for path in c.files:
+                        if not safe(repository(root, c.repository), path).is_file():
+                            raise ValueError(f"Check {c.id} references a missing test file: {path}")
+            if run.phase == "red" and not baseline:
+                current_files = files(root)
+                changed = {
+                    p
+                    for p in set(current_files) | set(run.phase_snapshot)
+                    if current_files.get(p) != run.phase_snapshot.get(p)
+                }
+                incremental.red_scope(root, run, cfg, changed)
         results = [
             execute_check(
-                root, run, c, red=run.phase == "red" and not baseline and c.kind != "baseline"
+                root,
+                run,
+                c,
+                red=run.phase == "red"
+                and not baseline
+                and c.kind != "baseline"
+                and (not incremental.enabled(run) or incremental.owner(c) == run.milestone),
             )
             for c in selected
         ]
+        if incremental.enabled(run) and run.phase == "red" and not baseline:
+            first = run.red_first.setdefault(str(run.milestone), {})
+            ids = {c.id for c in selected if incremental.owner(c) == run.milestone}
+            for result in results:
+                if result["id"] in ids:
+                    first.setdefault(result["id"], result.get("outcome", "failed"))
         after = snapshot(root)
-        key = "baseline" if baseline else f"{run.phase}:{run.milestone}"
+        key = (
+            (f"baseline:{run.milestone}" if incremental.enabled(run) else "baseline")
+            if baseline
+            else f"{run.phase}:{run.milestone}"
+        )
         evidence = {
             "snapshot": after,
-            "checks_hash": digest(cfg.model_dump()),
+            "checks_hash": digest(incremental.config_dump(cfg)),
             "results": results,
             "passed": before == after and all(r["passed"] for r in results),
         }
-        if run.frozen and protected(root, run) != run.frozen:
+        if incremental.enabled(run):
+            try:
+                integrity(root, run)
+            except ValueError:
+                evidence["passed"] = False
+        elif run.frozen and protected(root, run) != run.frozen:
             evidence["passed"] = False
         run.evidence[key] = evidence
         event(state, "check", key=key, passed=evidence["passed"])
@@ -354,10 +471,14 @@ def check(root, baseline=False):
 
 
 def expected_reviews(run):
+    verified_green = any(
+        r.get("outcome") == "verified_green"
+        for r in run.evidence.get(f"red:{run.milestone}", {}).get("results", [])
+    )
     return {
         "spec": {"architecture"},
         "roadmap": {"plan"},
-        "red": {"asserts"} if run.mode == "supervised" else set(),
+        "red": {"asserts"} if run.mode == "supervised" or verified_green else set(),
         "build": set(),
         "close": {"code", "security"},
     }[run.phase]
@@ -387,6 +508,9 @@ def submit(root, report: Report):
             raise ValueError("Design phases cannot change implementation files")
         if run.phase == "red":
             cfg = checks(root, run)
+            if incremental.enabled(run):
+                incremental.validate(run, cfg)
+                incremental.red_scope(root, run, cfg, changed)
 
             def allowed(p):
                 return (
@@ -431,6 +555,14 @@ def submit(root, report: Report):
                 raise ValueError(
                     "Run checks successfully against the current files before submitting"
                 )
+        if (
+            incremental.enabled(run)
+            and run.phase == "build"
+            and report.author == run.approvals.get(f"red:{run.milestone}", {}).get("author")
+        ):
+            raise ValueError(
+                "Test author and production implementer must be different fresh workers"
+            )
         if run.phase == "close":
             for name in ("FEATURE-MAP.md", "AGENTS.md"):
                 if not safe(root, name).is_file():
@@ -445,10 +577,13 @@ def commit(root, state, run):
     if run.repositories:
         return commit_repositories(root, state, run)
     current = files(root)
+    commit_snapshot = (
+        run.milestone_snapshot
+        if incremental.enabled(run) and run.phase == "build"
+        else run.phase_snapshot
+    )
     names = [
-        n
-        for n in set(current) | set(run.phase_snapshot)
-        if current.get(n) != run.phase_snapshot.get(n)
+        n for n in set(current) | set(commit_snapshot) if current.get(n) != commit_snapshot.get(n)
     ]
     # First build includes the approved spec, plan and tests produced before implementation.
     if run.phase == "build" and run.milestone == 1:
@@ -566,9 +701,14 @@ def approve(root, response: str, delegated=False):
                 raise ValueError(
                     "The latest verification failed or is stale; rerun checks and submit"
                 )
-        key = f"build:{run.milestone}" if run.phase == "build" else run.phase
+        key = (
+            f"{run.phase}:{run.milestone}"
+            if run.phase == "build" or (incremental.enabled(run) and run.phase == "red")
+            else run.phase
+        )
         approval = {
             "by": "delegated" if delegated else "human",
+            "author": run.report.author if run.report else None,
             "response": response,
             "snapshot": run.submitted_snapshot,
             "artifacts": {
@@ -579,7 +719,15 @@ def approve(root, response: str, delegated=False):
         if run.phase == "build":
             commit(root, state, run)
         if run.phase == "red":
-            run.frozen = protected(root, run)
+            if incremental.enabled(run):
+                incremental.freeze(root, run, checks(root, run), protected(root, run))
+                approval["verified_green_checks"] = [
+                    r["id"]
+                    for r in run.evidence[f"red:{run.milestone}"]["results"]
+                    if r.get("outcome") == "verified_green"
+                ]
+            else:
+                run.frozen = protected(root, run)
         run.approvals[key] = approval
         event(state, "approve", phase=run.phase, milestone=run.milestone, by=approval["by"])
         if run.phase == "close":
@@ -597,9 +745,13 @@ def approve(root, response: str, delegated=False):
             return
         if run.phase == "build" and run.milestone < len(run.milestones):
             run.milestone += 1
+            if incremental.enabled(run):
+                run.phase = "red"
         else:
             run.phase = PHASES[PHASES.index(run.phase) + 1]
         run.status = "pending"
+        if incremental.enabled(run) and run.phase == "red":
+            run.phase_snapshot = files(root)
         run.report = None
         run.submitted_snapshot = None
 
@@ -637,13 +789,31 @@ def pause(root, reason):
         event(state, "pause", reason=reason)
 
 
-def reopen(root, phase, reason):
+def reopen(root, phase, reason, milestone=None):
     if phase not in PHASES or not reason.strip():
         raise ValueError("A valid phase and explicit reason are required")
     with transaction(root) as state:
         run = active(state)
         if run.pending_commit:
             raise ValueError("Recover the interrupted commit before reopening")
+        if incremental.enabled(run):
+            if phase in {"spec", "roadmap", "close"} and milestone is not None:
+                raise ValueError("--milestone applies only to Red and Build")
+            if phase == "close" and run.phase != "close":
+                raise ValueError("Cannot skip forward by reopening")
+            if phase in {"spec", "roadmap"} and PHASES.index(phase) > PHASES.index(run.phase):
+                raise ValueError("Cannot skip forward by reopening")
+            if phase in {"red", "build"} and "roadmap" not in run.approvals:
+                raise ValueError("Approve the roadmap before reopening a milestone")
+            incremental.reopen(run, phase, milestone)
+            if phase == "red":
+                run.phase_snapshot = files(root)
+            elif phase == "build":
+                run.milestone_snapshot = files(root)
+            event(state, "reopen", phase=phase, milestone=run.milestone, reason=reason)
+            return
+        if milestone is not None:
+            raise ValueError("Milestone reopening requires an incremental run")
         if PHASES.index(phase) > PHASES.index(run.phase):
             raise ValueError("Cannot skip forward by reopening")
         for key in list(run.approvals):
@@ -730,12 +900,16 @@ def product_submit(root, features: list[Feature], sources: list[str]):
             raise ValueError("Cannot discard completed features")
         if running:
             if running.pending_commit:
-                raise ValueError("Recover the interrupted commit before changing product requirements")
+                raise ValueError(
+                    "Recover the interrupted commit before changing product requirements"
+                )
             if not running.feature_id or running.feature_id not in ids:
                 raise ValueError("Active feature must remain on the product roadmap")
             current = next(f for f in features if f.id == running.feature_id)
             if current.slug != running.slug:
                 raise ValueError("Active feature slug cannot change")
+            if incremental.enabled(running):
+                incremental.reopen(running, "spec", None)
             running.phase = "spec"
             running.milestone = 1
             running.status = "pending"
@@ -747,6 +921,11 @@ def product_submit(root, features: list[Feature], sources: list[str]):
             running.phase_snapshot = {}
             running.commits.clear()
             running.repository_commits.clear()
+            running.frozen_plan = None
+            running.frozen_checks.clear()
+            running.test_freezes.clear()
+            running.red_first.clear()
+            running.milestone_snapshot.clear()
             event(state, "product_reconcile", feature=running.feature_id)
         hashes = {}
         for source in sources:

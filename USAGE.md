@@ -889,13 +889,15 @@ For example, suppose the product roadmap has `FEAT-002` with slug `projects`:
 ```text
 /feature-spec FEAT-002      → clarify requirements, independent architecture review; approve
 /feature-roadmap            → technical ROADMAP.md, independent plan audit; approve
-/feature-tdd-start          → baseline, all new tests Red; validate assertions
-/feature-tdd-build 1        → implement milestone 1; acceptance and E2E; approve, then commit
-/feature-tdd-build 2        → new worker, milestone 2; acceptance and E2E; approve, then commit
+/feature-tdd-start          → complete check plan; baseline; only milestone 1 tests Red; approve/freeze
+/feature-tdd-build 1        → fresh implementer; cumulative Green; approve and commit tests + code
+/feature-tdd-build 2        → current tests Red; approve/freeze; fresh implementer; cumulative Green; commit
 /feature-close              → full suite, code/security review, cleanup; final approval
 ```
 
-Each step returns control. `feature-tdd-build` implements production code; approved tests are frozen.
+Each step returns control. In incremental runs, `feature-tdd-build N` for N > 1 has an intermediate
+assertion approval before production work, then a separate Green approval before committing.
+`feature-tdd-build` implements production code; previously approved tests remain frozen during Red.
 The technical `docs/features/projects/ROADMAP.md` divides that one feature into milestones. The
 product roadmap orders all features. In Codex use `$feature-spec`, `$feature-tdd-build`, etc.
 The main chat holds questions and approvals; fresh workers receive bounded assignments and return
@@ -913,8 +915,9 @@ spado sdd run --roadmap --host claude
 
 The controller launches a new host CLI process for each author and reviewer, uses independent
 reviews for spec, roadmap, assertions, code and security, and works through technical milestones.
-After each build it runs the checks for completed milestones: all four kinds for single-repo work;
-unit/integration/acceptance for multi-repo layers, then acceptance/E2E for integration milestones.
+For incremental runs it prepares/reviews/freezes tests just before each milestone, then runs cumulative
+Green. Implementation milestones require unit/integration/acceptance; final integration requires
+acceptance/E2E, including single-repo work. Existing legacy runs keep their prior check selection.
 The final milestone and Close run the full configured suite. Failed checks feed a bounded retry;
 failed or missing E2E evidence blocks acceptance. The controller records intermediate decisions as
 delegated and **stops before final feature acceptance**. Review the result and explicitly approve
@@ -930,13 +933,35 @@ record verified failure/correction evidence scoped to that feature; they are not
 
 ### State and recovery commands
 
-`spado sdd status` shows the exact state; `spado sdd context` supplies a bounded worker context and
+`spado sdd status` shows the exact state and derived check states; `spado sdd context` supplies a bounded worker context and
 report schema. The skills use `begin`, `check`, `submit` and `approve` internally. `check --baseline`
 must pass before Red edits. `pause --reason TEXT` returns control; `reopen PHASE --reason TEXT`
 invalidates dependent approvals without resetting code or rewriting commits. `recover` inspects an
 interrupted commit journal. Changing the approved product sources requires resubmitting and approving
 the product roadmap; an active feature then returns to spec. The `## Assumptions` section of a README
 source is treated as feature working notes and excluded from its requirement hash.
+
+New runs have `tdd_policy: incremental`. Existing runs lacking that field load as `legacy`; neither
+installation nor resuming a feature silently migrates approvals. Incremental CHECKS.json uses
+`schema_version: 2`, with complete criterion-to-check-to-milestone coverage from the beginning and
+one owning milestone per non-baseline check. Future checks stay `pending_milestone` without argv,
+test files or JUnit failure IDs. During Red N materialize only N's definitions, declaring exact
+repository-relative `files` inside protected globs before writing. `shared_files` optionally declares
+initial harness files by repository; final E2E tests/harnesses are created at final integration.
+
+`check --baseline` runs baselines plus approved prior milestones. `begin red --milestone N` authorizes
+current tests; `check` requires previous Green and current assertion failures. Review/approval freezes
+N, then `begin build --milestone N` authorizes a different worker to implement it. Green approval
+commits both Red tests and implementation and advances to Red N+1. Future tests are never collected
+or represented by skips. Collection/import errors and skipped tests remain blockers.
+
+Only final integration acceptance/E2E checks already passing on first execution can use explicit
+verified-green approval: valid nonempty JUnit, no errors/skips, real-service evidence, and independent
+asserts review even in manual mode. No Red success is fabricated. Close requires every planned check
+materialized, reviewed/frozen and Green. `reopen red --milestone K --reason "..."` invalidates K and
+later approvals while preserving prior freezes and commits. Shared frozen changes require reopening
+the earliest owning milestone. Legacy runs retain schema 1, all-tests-first authoring and their old
+reopen behavior. See the installed protocol for the schema-2 example and exact rules.
 
 The full command contract, report schema and test configuration format are in the installed
 `.workflow/PROTOCOL.md`. Every criterion needs executable acceptance coverage and final E2E coverage;
@@ -971,10 +996,10 @@ then E2E milestones. For example:
 
 | Command | Milestone | Checks required |
 | --- | --- | --- |
-| `/feature-tdd-start` | Prepare all tests/harnesses in their repositories; baseline and Red | Both baselines green; new checks fail for expected assertions |
+| `/feature-tdd-start` | Plan all checks; prepare only milestone 1 tests/harness | Both baselines green; milestone 1 fails for expected assertions |
 | `/feature-tdd-build 1` | `repository: backend`, `stage: backend` | Backend unit, integration, acceptance |
-| `/feature-tdd-build 2` | `repository: frontend`, `stage: frontend` | Previous checks plus frontend unit, integration, acceptance |
-| `/feature-tdd-build 3` | `repository: frontend`, `stage: e2e` | Previous checks plus real cross-service acceptance/E2E |
+| `/feature-tdd-build 2` | Frontend Red/review/freeze, then Green | Previous checks plus frontend unit, integration, acceptance |
+| `/feature-tdd-build 3` | Final integration tests/review/freeze, then Green | Previous checks plus real cross-service acceptance/E2E |
 | `/feature-close` | Review all repositories | Complete suite and code/security reviews |
 
 Several milestones per layer are allowed. E2E milestones collectively cover all feature criteria.
@@ -982,15 +1007,15 @@ Checks declare a `repository` and relative `cwd`; CHECKS.json declares `reposito
 for backend/frontend alongside coordinator `protected` globs. Both repositories require baseline
 commands. argv placeholders `{backend}`, `{frontend}`, `{coordinator}`, `{results}` resolve to local
 absolute paths without shell interpolation. JUnit evidence always lives in coordinator
-`.workflow/results/`. Configure an integration harness during Red that starts both services, waits
+`.workflow/results/`. Configure the integration harness during final integration Red that starts both services, waits
 for readiness, runs E2E and cleans up its own processes on failure. SPADO executes that harness;
 it cannot infer a product's service lifecycle.
 
 The supervised runner remains hosted in the coordinator and supplies external roots with `--add-dir`.
 Manual host sessions need equivalent access to those roots, subject to host permissions. Workers
 use the assigned repository for implementation commands and consult that repository's instructions.
-First-build approval commits approved documents/tests in all affected repositories; later approvals
-commit each affected repository separately. State exposes `bases`, `heads` and `repository_commits`.
+Each approval commits that milestone's Red tests and Green changes in affected repositories;
+first build also includes approved feature documents. State exposes `bases`, `heads` and `repository_commits`.
 A verification-only E2E step need not create an empty commit. After interruption, use `spado sdd
 recover`, inspect the result, then repeat approval: completed commits are preserved, not duplicated.
 Cross-repository commits are not atomic. No push, merge or deployment is included.

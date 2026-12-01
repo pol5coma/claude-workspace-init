@@ -10,6 +10,9 @@ E2E milestones may have no source changes). Begin close. Delegate a fresh writer
 identified dead code, debug logs and temporary artifacts; preserve approved specs and tests. Update
 FEATURE-MAP.md with verified existing paths and relevant AGENTS.md guidance without overwriting
 unrelated instructions. Run `spado sdd check` for the complete suite including acceptance and E2E.
+For incremental runs verify every planned check is materialized and every milestone has its Red
+approval/freeze and cumulative Green approval. No pending check may be omitted from final acceptance.
+Identify any final integration checks accepted as verified-green without claiming Red evidence.
 The main thread commissions TWO separate fresh read-only workers: code-reviewer (`code`) and
 security-reviewer (`security`). Review the complete change from the feature's recorded base commit,
 including committed, staged and unstaged changes; a plain working-tree git diff is insufficient.

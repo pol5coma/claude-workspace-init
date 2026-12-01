@@ -95,6 +95,12 @@ def register(root, backend, frontend):
 
 
 def required_kinds(run, milestone):
+    if run.tdd_policy == "incremental":
+        return (
+            {"acceptance", "e2e"}
+            if milestone.stage == "e2e"
+            else {"unit", "integration", "acceptance"}
+        )
     if not run.repositories or milestone.stage == "fullstack":
         return {"unit", "integration", "acceptance", "e2e"}
     if milestone.stage == "e2e":
@@ -105,8 +111,20 @@ def required_kinds(run, milestone):
 def validate_milestones(root, run, milestones):
     for m in milestones:
         repository(root, m.repository)
+    if run.tdd_policy == "incremental":
+        if (
+            len(milestones) < 2
+            or milestones[-1].stage != "e2e"
+            or any(m.stage == "e2e" for m in milestones[:-1])
+        ):
+            raise ValueError(
+                "Incremental roadmaps require implementation followed by one final E2E milestone"
+            )
+        if set(milestones[-1].criteria) != set(run.criteria):
+            raise ValueError("Final E2E milestone must cover all feature criteria")
     if not run.repositories:
-        if any(m.stage != "fullstack" for m in milestones):
+        allowed = {"fullstack", "e2e"} if run.tdd_policy == "incremental" else {"fullstack"}
+        if any(m.stage not in allowed for m in milestones):
             raise ValueError("Layered milestones require registered backend/frontend repositories")
         return
     stages = [m.stage for m in milestones]

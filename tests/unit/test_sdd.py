@@ -53,6 +53,9 @@ def report(root, role=None, **kwargs):
 
 def to_red(root, mode="manual", milestones=2):
     engine.start(root, "accounts", mode)
+    # Exercise persisted pre-incremental runs, whose missing policy defaults to legacy.
+    with transaction(root) as state:
+        state.active.tdd_policy = "legacy"
     engine.begin(root, "spec")
     put(root, "docs/features/accounts/FEATURE.md", "# Accounts\nAC-1 AC-2")
     put(root, "FEATURE-MAP.md", "accounts")

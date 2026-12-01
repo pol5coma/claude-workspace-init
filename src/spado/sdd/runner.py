@@ -11,7 +11,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from spado.runtime.config import dump
-from spado.sdd import engine
+from spado.sdd import engine, incremental
 from spado.sdd.models import Report, Review, Settings
 from spado.sdd.store import event, lock, read, safe, snapshot, transaction
 from spado.sdd.workspace import diff, repositories
@@ -84,6 +84,11 @@ def launch(root, host, role, instruction, settings, deadline, readonly=False):
     schema_path, output = base / f"{worker_id}.schema.json", base / f"{worker_id}.json"
     schema_path.write_text(dump(strict_schema(schema_type.model_json_schema())))
     skill_root = ".claude/skills" if host == "claude" else ".agents/skills"
+    skill = (
+        "feature-tdd-build"
+        if incremental.enabled(run) and run.phase == "red" and run.milestone > 1
+        else SKILLS[run.phase]
+    )
     before = snapshot(root)
     diff_path = base / f"{worker_id}.diff"
     if readonly:
@@ -106,7 +111,7 @@ def launch(root, host, role, instruction, settings, deadline, readonly=False):
             )
     prompt = (
         f"SDD assignment {worker_id}, role {role}. Read .workflow/PROTOCOL.md, AGENTS.md if present, "
-        f"and {skill_root}/{SKILLS[run.phase]}/SKILL.md. You are a worker, not the coordinator. "
+        f"and {skill_root}/{skill}/SKILL.md. You are a worker, not the coordinator. "
         "Read applicable product design references linked in AGENTS.md or the feature artifacts, "
         "and docs/architecture.md and docs/design-system.md when present. Distinguish approved "
         "decisions from drafts; report conflicts rather than silently replacing designs. "
@@ -213,18 +218,24 @@ def run_feature(root: Path, host: str):
                     )
                     continue
                 if run.phase == "red" and run.status in {"pending", "paused", "blocked"}:
-                    call(
-                        "test-plan",
-                        "Only prepare CHECKS.json from the approved spec and milestones. "
-                        "Do not write tests or implementation yet. Include baseline commands for existing tests, "
-                        "unit/integration/acceptance/e2e commands for every milestone, explicit protected globs, "
-                        "criterion mappings and JUnit outputs in .workflow/results/. Return a Report.",
-                    )
+                    if not incremental.enabled(run) or (run.milestone == 1 and not run.frozen_plan):
+                        call(
+                            "test-plan",
+                            "Only prepare CHECKS.json from the approved spec and milestones. "
+                            "Do not write tests or implementation yet. Follow the run's tdd_policy. "
+                            "For incremental use schema_version=2: complete coverage and baseline commands, "
+                            "protected globs, and shared_files for the initial harness. Leave future "
+                            "checks with only id/kind/repository/milestones/criteria; do not invent argv, "
+                            "test paths or failure IDs. Materialize current checks after begin red. "
+                            "For legacy prepare all executable checks as before. Return a Report.",
+                        )
                     baseline = engine.check(root, baseline=True)
                     if not baseline["passed"]:
                         raise ValueError("Baseline failed; no tests or code were authorized")
                 if run.status != "in_progress":
-                    engine.begin(root, run.phase, run.milestone if run.phase == "build" else None)
+                    engine.begin(
+                        root, run.phase, run.milestone if run.phase in {"red", "build"} else None
+                    )
                 feedback = ""
                 for attempt in range(settings.max_attempts):
                     run = engine.active(read(root))
@@ -233,7 +244,11 @@ def run_feature(root: Path, host: str):
                         f"Execute only {run.phase}, milestone {run.milestone}. "
                         "For spec produce FEATURE.md and FEATURE-MAP.md and criterion IDs. "
                         "For roadmap produce ROADMAP.md and structured milestones. "
-                        "For Red write all tests; do not implement production code. "
+                        "For Red follow tdd_policy: incremental writes ONLY current milestone tests "
+                        "and materializes only its checks; preserve previous frozen tests and pending "
+                        "future checks. Legacy writes all tests. Never implement production in Red. "
+                        "For final integration, report genuinely already-Green checks without "
+                        "manufacturing failure; independent assertion review is still required. "
                         "For Build implement the selected milestone without changing tests. "
                         "For Close clean up and update AGENTS.md and FEATURE-MAP.md; preserve specs. "
                         f"Return blocked=true if a requirement, permission, or frozen test needs changing.\n{feedback}",

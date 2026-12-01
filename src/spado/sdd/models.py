@@ -17,7 +17,7 @@ class Model(BaseModel):
 class Check(Model):
     id: str = Field(pattern=r"^[a-zA-Z0-9_-]+$")
     kind: Literal["baseline", "unit", "integration", "acceptance", "e2e"]
-    argv: list[str] = Field(min_length=1)
+    argv: list[str] | None = Field(default=None, min_length=1)
     cwd: str = "."
     repository: str = "coordinator"
     milestones: list[int] = Field(default_factory=list)
@@ -26,17 +26,22 @@ class Check(Model):
     junit: str | None = None
     red_failures: list[str] = Field(default_factory=list)
     red_reasons: dict[str, str] = Field(default_factory=dict)
+    files: list[str] = Field(default_factory=list)
 
 
 class Checks(Model):
+    schema_version: Literal[1, 2] = 1
     protected: list[str] = Field(min_length=1)
     repository_protected: dict[str, list[str]] = Field(default_factory=dict)
+    shared_files: dict[str, list[str]] = Field(default_factory=dict)
     checks: list[Check] = Field(min_length=1)
 
     @model_validator(mode="after")
     def unique(self):
         if len({c.id for c in self.checks}) != len(self.checks):
             raise ValueError("Duplicate check ids")
+        if self.schema_version == 1 and any(not c.argv for c in self.checks):
+            raise ValueError("Legacy checks require argv")
         return self
 
 
@@ -81,6 +86,7 @@ class Run(Model):
     slug: str
     feature_id: str | None = None
     mode: Mode = "manual"
+    tdd_policy: Literal["legacy", "incremental"] = "legacy"
     base: str
     repositories: dict[str, str] = Field(default_factory=dict)
     bases: dict[str, str] = Field(default_factory=dict)
@@ -94,6 +100,13 @@ class Run(Model):
     approvals: dict = Field(default_factory=dict)
     evidence: dict = Field(default_factory=dict)
     frozen: dict[str, str] = Field(default_factory=dict)
+    frozen_plan: str | None = None
+    frozen_checks: dict[str, str] = Field(default_factory=dict)
+    test_freezes: dict[str, dict] = Field(default_factory=dict)
+    red_first: dict[str, dict[str, str]] = Field(default_factory=dict)
+    retained_files: dict[str, str] = Field(default_factory=dict)
+    retained_checks: dict[str, str] = Field(default_factory=dict)
+    milestone_snapshot: dict[str, str] = Field(default_factory=dict)
     report: Report | None = None
     submitted_snapshot: str | None = None
     phase_snapshot: dict[str, str] = Field(default_factory=dict)

@@ -10,7 +10,7 @@ from spado.runtime.config import dump
 from spado.sdd import engine, runner
 from spado.sdd.hooks import inspect_event
 from spado.sdd.models import Milestone, Report, Review, Settings, State
-from spado.sdd.store import git, read, snapshot
+from spado.sdd.store import git, read, snapshot, transaction
 from spado.sdd.workspace import diff, register
 
 
@@ -76,6 +76,9 @@ def milestones():
 def to_roadmap(roots, mode="manual"):
     root = roots["coordinator"]
     engine.start(root, "accounts", mode)
+    # Existing multi-repo executions retain the legacy all-tests-first contract.
+    with transaction(root) as state:
+        state.active.tdd_policy = "legacy"
     engine.begin(root, "spec")
     put(root, "docs/features/accounts/FEATURE.md", "# Accounts\nAC-1: complete user journey")
     put(root, "FEATURE-MAP.md", "accounts")

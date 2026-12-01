@@ -3,7 +3,7 @@
   "id": "feature-tdd-start",
   "type": "skill",
   "name": "Feature Tdd Start",
-  "description": "Establish a green baseline, write all SDD feature tests and present verified Red evidence for assertion approval.",
+  "description": "Plan complete feature test coverage, establish a green baseline, and prepare only milestone 1 tests for assertion review and freezing.",
   "categories": [
     "workflow"
   ],

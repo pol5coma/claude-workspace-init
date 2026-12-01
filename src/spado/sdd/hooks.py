@@ -7,6 +7,7 @@ import re
 import sys
 from pathlib import Path
 
+from spado.sdd import incremental
 from spado.sdd.engine import approved_inputs, build_scope, checks, integrity, is_protected
 from spado.sdd.store import files, read, snapshot
 from spado.sdd.workspace import file_key, repositories, resolve_file
@@ -75,6 +76,7 @@ def inspect_event(root: Path, payload: dict) -> dict:
             )
         check_plan = (
             run.phase == "red"
+            and (not incremental.enabled(run) or (run.milestone == 1 and not run.frozen_plan))
             and run.status in {"pending", "paused", "blocked"}
             and bool(paths)
             and all(
@@ -98,7 +100,9 @@ def inspect_event(root: Path, payload: dict) -> dict:
             name, base = matches[0]
             resolved_keys.append(file_key(root, name, path.relative_to(base).as_posix()))
         build_scope(root, run, resolved_keys)
-        if run.frozen:
+        if incremental.enabled(run) and run.phase == "red" and run.status == "in_progress":
+            incremental.red_scope(root, run, checks(root, run), resolved_keys)
+        if run.frozen and not (incremental.enabled(run) and run.phase == "red"):
             integrity(root, run)
             names = [str(resolve_file(root, p)) for p in run.frozen if p != "@checks"]
             if any(p in text for p in names) or "CHECKS.json" in text:
@@ -107,7 +111,9 @@ def inspect_event(root: Path, payload: dict) -> dict:
             cfg = checks(root, run)
             for key in resolved_keys:
                 if is_protected(root, cfg, key):
-                    raise ValueError("New or renamed test files are protected and frozen during Green/Close")
+                    raise ValueError(
+                        "New or renamed test files are protected and frozen during Green/Close"
+                    )
         if run.phase in {"spec", "roadmap"} and writing:
             paths = re.findall(r'"(?:file_path|path)"\s*:\s*"([^"\n]+)"', text)
             patches = re.findall(
@@ -117,6 +123,14 @@ def inspect_event(root: Path, payload: dict) -> dict:
                 raise ValueError("Spec and roadmap phases may only write Markdown documentation")
     if event == "PostToolUse" and (writing or shell):
         integrity(root, run)
+        if incremental.enabled(run) and run.phase == "red" and run.status == "in_progress":
+            current = files(root)
+            changed = {
+                p
+                for p in set(current) | set(run.phase_snapshot)
+                if current.get(p) != run.phase_snapshot.get(p)
+            }
+            incremental.red_scope(root, run, checks(root, run), changed)
         if run.repositories and run.phase == "build":
             current = files(root)
             changed = {
